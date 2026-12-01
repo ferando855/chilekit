@@ -168,6 +168,31 @@ describe("connectors treat upstream data as untrusted", () => {
     expect(dataset?.url).toBe("https://datos.gob.cl/dataset/..%2F..%2Fevil");
   });
 
+  it("ignores null or malformed entries in datos.gob.cl results", async () => {
+    const datasets = await searchOpenDatasets("salud", {
+      fetchImpl: async () =>
+        json({
+          result: {
+            results: [
+              null,
+              42,
+              {
+                id: "1",
+                name: "valido",
+                resources: [null, { name: "ok", url: "https://datos.gob.cl/a.csv" }],
+              },
+            ],
+          },
+          success: true,
+        }),
+    });
+
+    expect(datasets).toHaveLength(1);
+    expect(datasets[0]?.resources).toEqual([
+      { format: undefined, name: "ok", url: "https://datos.gob.cl/a.csv" },
+    ]);
+  });
+
   it("validates dataset search bounds before hitting the network", async () => {
     const fetchImpl = async () => json({ success: true });
 

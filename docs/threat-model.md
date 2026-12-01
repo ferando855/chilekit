@@ -46,21 +46,31 @@ crear hipervinculos engañosos en la terminal.
 - `printRows` sanea cada celda; los conectores ya entregan texto sin caracteres de control.
 - Se eliminan overrides bidi y caracteres de ancho cero (Trojan Source).
 
-### 3. SSRF y destinos no esperados
+### 3. SSRF, inyeccion de consultas y destinos no esperados
 
-- `fetchJson` (`packages/sources/src/http.ts`) solo contacta hosts de una allowlist
-  explicita y solo por HTTPS. Los redirects se siguen manualmente (maximo 3) y cada destino se valida contra la allowlist antes de contactarlo.
+- `fetchJson` y `fetchText` (`packages/sources/src/http.ts`) solo contactan hosts de una
+  allowlist explicita (`api.boostr.cl`, `datos.gob.cl`, `mindicador.cl`, `datos.bcn.cl`,
+  `www.bcn.cl`), unicamente por HTTPS en puerto por defecto (rechazan puertos no estandar
+  y credenciales embebidas en la URL). Los redirects se siguen manualmente (maximo 3), se
+  descarta su body, se valida cada destino contra la allowlist antes de contactarlo y las
+  credenciales (`authorization`, `x-api-key`) nunca se reenvian si un redirect cambia de host.
 - Los argumentos del agente nunca forman el host; solo van como query string codificada
-  (`URLSearchParams`) o como segmentos validados con regex (`/^[a-z_]{1,32}$/`).
+  (`URLSearchParams`), segmentos validados con regex (`/^[a-z_]{1,32}$/`) o terminos
+  alfanumericos estrictos al construir consultas SPARQL para `datos.bcn.cl` (prevencion
+  de SPARQL injection).
+- El parser XML de LeyChile (`packages/sources/src/bcn.ts`) no expande entidades ni procesa
+  `<!DOCTYPE`/`<!ENTITY` (inmune a XXE y Billion Laughs) y aplica topes de profundidad,
+  nodos y articulos.
 
 ### 4. Denegacion de servicio y cuelgues
 
 Un agente que queda esperando una tool que nunca responde es un fallo silencioso.
 
 - Timeout por request que cubre conexion, redirects y lectura del body (10 s, configurable con `CHILEKIT_TIMEOUT_MS`, maximo 120 s).
-- Tope de 5 MB por respuesta, verificado mientras se lee el stream.
+- Tope de 5 MB por defecto por respuesta (12 MB en descarga de normas XML completas de BCN como el Codigo Civil), verificado mientras se lee el stream aunque `Content-Length` sea ausente o mentiroso.
 - Limites de entrada: `rows` 1-20, `limit` 1-50, largo maximo en queries y nombres.
-- Tope de elementos procesados por respuesta (feriados, recursos por dataset).
+- Tope de elementos procesados por respuesta (feriados, recursos por dataset, nodos/articulos XML).
+- Suite adversarial y de fuzzing deterministico (`packages/sources/test/adversarial.test.ts` y `packages/core/test/invariants.test.ts`) ejecutada en cada corrida de CI sin red.
 
 ### 5. Privacidad y abuso de datos personales
 

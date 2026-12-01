@@ -1,10 +1,17 @@
 {
   "name": "@chilekit/core",
   "version": "0.3.0",
-  "description": "Tipos y utilidades base de ChileKit.",
+  "description": "Librería estándar sin dependencias de reglas de negocio, cálculos laborales/tributarios y utilidades de Chile.",
   "keywords": [
     "chile",
     "rut",
+    "honorarios",
+    "sueldo",
+    "finiquito",
+    "impuesto-unico",
+    "iva",
+    "plazos-legales",
+    "credito-uf",
     "utilidades"
   ],
   "homepage": "https://github.com/ferando855/chilekit/tree/main/packages/core#readme",
