@@ -1,6 +1,23 @@
 import {
+  AFP_COMMISSIONS_2026,
+  type AfpName,
+  addCalendarDays,
+  addLegalDeadline,
   amountToWords,
+  calculateFiniquito,
+  calculateHonorariosFromGross,
+  calculateHonorariosFromNet,
+  calculateIvaFromNet,
+  calculateIvaFromTotal,
+  calculateSalary,
+  calculateUfLoan,
+  compareHonorariosYears,
   getTimeChanges,
+  LEGAL_DEADLINE_PROFILES,
+  type LegalDeadlineProfile,
+  solveGrossFromNet,
+  TERMINATION_CAUSALS,
+  type TerminationCausal,
   todayInChile,
   validateRut,
   WORD_CURRENCIES,
@@ -13,16 +30,21 @@ import {
   convertCurrency,
   countBusinessDays,
   findCommuneInfo,
+  fuzzySearchCommunes,
+  getCommuneMetadata,
   getHoliday,
   getHolidays,
   getIndicator,
   getLatestIndicators,
+  getLaw,
+  getLawArticle,
   getNextHoliday,
   getSourceManifest,
   getTimeFor,
   INDICATOR_CODES,
   listCommunesByRegion,
   listRegions,
+  searchLaws,
   searchOpenDatasets,
   searchSources,
   VERSION,
@@ -382,6 +404,355 @@ export function createMcpServer(): McpServer {
     },
     async ({ query, rows }) =>
       textJson({ datasets: await searchOpenDatasets(query, { rows }), query }),
+  );
+
+  server.registerTool(
+    "calculate_honorarios",
+    {
+      title: "Calcular boleta de honorarios (Ley 21.133)",
+      annotations: LOCAL_TOOL,
+      description:
+        "Calcula monto bruto, retencion SII y monto liquido de una boleta de honorarios en Chile con la tasa legal del año (2025: 14,5%, 2026: 15,25%, 2027: 16%, 2028+: 17%). Soporta modo desde bruto, desde liquido (exacto al peso) y comparacion 2025-2028.",
+      inputSchema: z.object({
+        amount: z.number().finite().min(0).max(1e14),
+        compare_years: z.boolean().default(false),
+        mode: z.enum(["from-gross", "from-net"]).default("from-gross"),
+        year: z.number().int().min(1974).max(2200).optional(),
+      }),
+    },
+    async ({ amount, compare_years, mode, year }) =>
+      textJson(
+        compare_years
+          ? { comparison: compareHonorariosYears(amount, mode), mode }
+          : mode === "from-net"
+            ? calculateHonorariosFromNet(amount, { year })
+            : calculateHonorariosFromGross(amount, { year }),
+      ),
+  );
+
+  server.registerTool(
+    "calculate_iva",
+    {
+      title: "Calcular IVA Chile (19%)",
+      annotations: LOCAL_TOOL,
+      description:
+        "Calcula neto, IVA (19%, DL 825) y total bruto en pesos chilenos enteros desde monto neto o total con IVA incluido.",
+      inputSchema: z.object({
+        amount: z.number().finite().min(0).max(1e14),
+        mode: z.enum(["from-net", "from-total"]).default("from-net"),
+      }),
+    },
+    async ({ amount, mode }) =>
+      textJson(mode === "from-total" ? calculateIvaFromTotal(amount) : calculateIvaFromNet(amount)),
+  );
+
+  server.registerTool(
+    "calculate_salary",
+    {
+      title: "Calcular sueldo liquido y costo empleador",
+      annotations: NETWORK_TOOL,
+      description:
+        "Calcula liquidacion de sueldo mensual en Chile (AFP, Fonasa/Isapre, AFC, APV, Impuesto Unico de Segunda Categoria SII, topes en UF y costo total empresa con Reforma Previsional). Soporta modo bruto->liquido y resolucion inversa liquido->bruto. Si se pasan `uf` y `utm` corre 100% local sin red.",
+      inputSchema: z.object({
+        afp: z.enum(Object.keys(AFP_COMMISSIONS_2026) as [AfpName, ...AfpName[]]).default("uno"),
+        amount: z.number().finite().min(0).max(1e14),
+        apv: z.number().finite().min(0).max(1e12).default(0),
+        contract_type: z.enum(["indefinido", "plazo-fijo"]).default("indefinido"),
+        gratification: z.enum(["legal-tope", "legal-25", "none"]).default("legal-tope"),
+        isapre_uf: z.number().finite().positive().max(200).optional(),
+        mode: z.enum(["from-gross", "from-net"]).default("from-gross"),
+        non_taxable_allowances: z.number().finite().min(0).max(1e12).default(0),
+        uf: z.number().finite().positive().max(1e9).optional(),
+        utm: z.number().finite().positive().max(1e9).optional(),
+      }),
+    },
+    async ({
+      afp,
+      amount,
+      apv,
+      contract_type,
+      gratification,
+      isapre_uf,
+      mode,
+      non_taxable_allowances,
+      uf,
+      utm,
+    }) => {
+      const [resolvedUf, resolvedUtm] = await Promise.all([
+        uf ?? getIndicator("uf").then((item) => item.value),
+        utm ?? getIndicator("utm").then((item) => item.value),
+      ]);
+      const shared = {
+        afp,
+        apv,
+        contractType: contract_type,
+        gratification,
+        health:
+          isapre_uf !== undefined
+            ? ({ planUf: isapre_uf, system: "isapre" } as const)
+            : ({ system: "fonasa" } as const),
+        nonTaxableAllowances: non_taxable_allowances,
+        uf: resolvedUf,
+        utm: resolvedUtm,
+      };
+
+      return textJson(
+        mode === "from-net"
+          ? solveGrossFromNet(amount, shared)
+          : calculateSalary({ ...shared, baseSalary: amount }),
+      );
+    },
+  );
+
+  server.registerTool(
+    "calculate_finiquito",
+    {
+      title: "Calcular finiquito y vacaciones proporcionales",
+      annotations: NETWORK_TOOL,
+      description:
+        "Calcula finiquito laboral chileno (Codigo del Trabajo): años de servicio (regla >6 meses, tope 11 años y 90 UF), aviso previo, descuento AFC y vacaciones proporcionales proyectadas a dias corridos con feriados reales.",
+      inputSchema: z.object({
+        ...LOCATION_FIELDS,
+        afc_employer_deduction: z.number().finite().min(0).max(1e13).default(0),
+        causal: z
+          .enum(Object.keys(TERMINATION_CAUSALS) as [TerminationCausal, ...TerminationCausal[]])
+          .default("art-161-1"),
+        end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        extreme_zone: z.boolean().default(false),
+        last_monthly_remuneration: z.number().finite().min(0).max(1e14).optional(),
+        monthly_base_salary: z.number().finite().min(0).max(1e14),
+        notice_given: z.boolean().default(false),
+        pending_salary_days: z.number().finite().min(0).max(31).default(0),
+        prior_cotized_years: z.number().finite().min(0).max(60).default(0),
+        start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        uf: z.number().finite().positive().max(1e9).optional(),
+        vacation_days_taken: z.number().finite().min(0).max(2000).default(0),
+      }),
+    },
+    async ({
+      afc_employer_deduction,
+      causal,
+      end_date,
+      extreme_zone,
+      last_monthly_remuneration,
+      monthly_base_salary,
+      notice_given,
+      pending_salary_days,
+      prior_cotized_years,
+      start_date,
+      uf,
+      vacation_days_taken,
+      ...location
+    }) => {
+      const startYear = Number(end_date.slice(0, 4));
+      const endYear = Number(addCalendarDays(end_date, 120).slice(0, 4));
+      const years: number[] = [];
+
+      for (let year = startYear; year <= endYear; year += 1) {
+        years.push(year);
+      }
+
+      const holidayOpts = toHolidayOptions(location);
+      const holidays = (
+        await Promise.all(years.map((year) => getHolidays(year, holidayOpts)))
+      ).flat();
+      const communeMeta = location.commune ? getCommuneMetadata(location.commune) : undefined;
+      const resolvedExtremeZone = extreme_zone || Boolean(communeMeta?.isExtremeZoneVacation);
+
+      return textJson(
+        calculateFiniquito({
+          afcEmployerDeduction: afc_employer_deduction,
+          causal,
+          endDate: end_date,
+          extremeZone: resolvedExtremeZone,
+          holidays,
+          lastMonthlyRemuneration: last_monthly_remuneration,
+          monthlyBaseSalary: monthly_base_salary,
+          noticeGiven: notice_given,
+          pendingSalaryDays: pending_salary_days,
+          priorCotizedYears: prior_cotized_years,
+          startDate: start_date,
+          uf,
+          vacationDaysTaken: vacation_days_taken,
+        }),
+      );
+    },
+  );
+
+  server.registerTool(
+    "calculate_legal_deadline",
+    {
+      title: "Calcular plazo legal chileno",
+      annotations: NETWORK_TOOL,
+      description:
+        "Calcula la fecha de vencimiento de un plazo legal chileno segun perfil: judicial (lun-sab CPC art. 66), administrativo (lun-vie Ley 19.880 art. 25), bancario (excluye 31 dic) o corridos (con prorroga en dia inhabil).",
+      inputSchema: z.object({
+        ...LOCATION_FIELDS,
+        days: z.number().int().min(1).max(1000),
+        extend_if_non_business_day: z.boolean().default(true),
+        from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        profile: z
+          .enum(
+            Object.keys(LEGAL_DEADLINE_PROFILES) as [
+              LegalDeadlineProfile,
+              ...LegalDeadlineProfile[],
+            ],
+          )
+          .default("administrativo"),
+      }),
+    },
+    async ({ days, extend_if_non_business_day, from, profile, ...location }) => {
+      const startYear = Number(from.slice(0, 4));
+      const endYear = Number(addCalendarDays(from, days * 2 + 15).slice(0, 4));
+      const years: number[] = [];
+
+      for (let year = startYear; year <= endYear; year += 1) {
+        years.push(year);
+      }
+
+      const holidayOpts = {
+        ...toHolidayOptions(location),
+        bank: profile === "bancario" || location.include_bank_holiday,
+      };
+      const holidays = (
+        await Promise.all(years.map((year) => getHolidays(year, holidayOpts)))
+      ).flat();
+
+      return textJson(
+        addLegalDeadline(from, days, {
+          extendIfNonBusinessDay: extend_if_non_business_day,
+          holidays,
+          profile,
+        }),
+      );
+    },
+  );
+
+  server.registerTool(
+    "calculate_uf_loan",
+    {
+      title: "Simular credito en UF",
+      annotations: LOCAL_TOOL,
+      description:
+        "Simula un credito hipotecario o prestamo en UF (sistema frances): dividendo mensual en UF/CLP, tasa efectiva anual, intereses totales, proyeccion por inflacion UF y tabla de amortizacion opcional.",
+      inputSchema: z.object({
+        annual_rate_percent: z.number().finite().min(0).max(100),
+        include_schedule: z.boolean().default(false),
+        monthly_insurance_uf: z.number().finite().min(0).max(1000).default(0),
+        principal_uf: z.number().finite().positive().max(1e8),
+        projected_annual_uf_inflation_percent: z.number().finite().min(-20).max(50).default(3.5),
+        uf_value: z.number().finite().positive().max(1e9).optional(),
+        years: z.number().int().min(1).max(40),
+      }),
+    },
+    async ({
+      annual_rate_percent,
+      include_schedule,
+      monthly_insurance_uf,
+      principal_uf,
+      projected_annual_uf_inflation_percent,
+      uf_value,
+      years,
+    }) =>
+      textJson(
+        calculateUfLoan({
+          annualRatePercent: annual_rate_percent,
+          includeSchedule: include_schedule,
+          monthlyInsuranceUf: monthly_insurance_uf,
+          principalUf: principal_uf,
+          projectedAnnualUfInflationPercent: projected_annual_uf_inflation_percent,
+          ufValue: uf_value,
+          years,
+        }),
+      ),
+  );
+
+  server.registerTool(
+    "search_communes_fuzzy",
+    {
+      title: "Buscar comunas tolerante a typos y alias",
+      annotations: LOCAL_TOOL,
+      description:
+        "Busca comunas chilenas tolerando errores de tipeo (Damerau-Levenshtein), tildes, abreviaturas ('pto', 'sta') y alias ('stgo', 'valpo', 'conce', 'rapa nui'). Devuelve puntaje y tipo de coincidencia.",
+      inputSchema: z.object({
+        limit: z.number().int().min(1).max(20).default(5),
+        min_score: z.number().finite().min(0).max(1).default(0.6),
+        query: z.string().min(1).max(100),
+        region: z.string().min(1).max(100).optional(),
+      }),
+    },
+    async ({ limit, min_score, query, region }) =>
+      textJson({
+        matches: fuzzySearchCommunes(query, { limit, minScore: min_score, region }),
+        query,
+      }),
+  );
+
+  server.registerTool(
+    "get_commune_metadata",
+    {
+      title: "Metadata territorial de comuna (CUT, ISO, huso, vacaciones)",
+      annotations: LOCAL_TOOL,
+      description:
+        "Devuelve metadata oficial de una comuna por nombre, alias o codigo CUT (5 digitos): CUT, ISO 3166-2 de region, huso horario IANA y si aplica feriado anual de 20 dias por zona extrema (art. 67 CT).",
+      inputSchema: z.object({
+        commune_or_cut: z.string().min(1).max(100),
+      }),
+    },
+    async ({ commune_or_cut }) =>
+      textJson({
+        metadata: getCommuneMetadata(commune_or_cut) ?? null,
+        query: commune_or_cut,
+      }),
+  );
+
+  server.registerTool(
+    "search_laws",
+    {
+      title: "Buscar leyes chilenas (BCN / LeyChile)",
+      annotations: NETWORK_TOOL,
+      description:
+        "Busca normas chilenas combinando un catalogo local de 24 leyes fundamentales (Codigo del Trabajo, Constitucion, Ley 19.880, DL 824/825/830, etc.) y el endpoint publico SPARQL de la Biblioteca del Congreso Nacional (datos.bcn.cl).",
+      inputSchema: z.object({
+        limit: z.number().int().min(1).max(20).default(10),
+        offline: z.boolean().default(false),
+        query: z.string().min(1).max(200),
+      }),
+    },
+    async ({ limit, offline, query }) =>
+      textJson({ query, ...(await searchLaws(query, { limit, offline })) }),
+  );
+
+  server.registerTool(
+    "get_law",
+    {
+      title: "Consultar ley chilena (BCN / LeyChile)",
+      annotations: NETWORK_TOOL,
+      description:
+        "Obtiene metadata, URL oficial y (si BCN_API_KEY esta configurada) el texto estructurado de una norma chilena por alias, numero de ley o idNorma.",
+      inputSchema: z.object({
+        id_or_query: z.string().min(1).max(200),
+        offline: z.boolean().default(false),
+      }),
+    },
+    async ({ id_or_query, offline }) => textJson(await getLaw(id_or_query, { offline })),
+  );
+
+  server.registerTool(
+    "get_law_article",
+    {
+      title: "Consultar articulo de ley chilena (BCN / LeyChile)",
+      annotations: NETWORK_TOOL,
+      description:
+        "Obtiene la cita formal y (si BCN_API_KEY esta configurada) el texto exacto de un articulo especifico de una ley chilena (ej. 'codigo del trabajo', articulo '161'). Nunca inventa texto legal.",
+      inputSchema: z.object({
+        article: z.string().min(1).max(60),
+        id_or_query: z.string().min(1).max(200),
+        offline: z.boolean().default(false),
+      }),
+    },
+    async ({ article, id_or_query, offline }) =>
+      textJson(await getLawArticle(id_or_query, article, { offline })),
   );
 
   server.registerTool(

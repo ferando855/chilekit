@@ -21,7 +21,8 @@ pnpm --filter @chilekit/cli chilekit feriados --json   # CLI desde src
 
 ## Reglas no negociables
 
-- Toda llamada de red pasa por `fetchJson` y su host debe estar en `ALLOWED_HOSTS`.
+- Toda llamada de red pasa por `http.ts` (`fetchJson` o `fetchText`) y su host debe estar
+  en `ALLOWED_HOSTS` (solo HTTPS en puerto por defecto, sin credenciales en URL).
 - Todo string de una fuente externa pasa por `sanitizeText`/`sanitizeOptionalText` y
   toda URL externa por `sanitizeUrl` antes de salir del conector.
 - Los tests no usan red: inyecta `fetchImpl`.

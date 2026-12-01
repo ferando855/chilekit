@@ -60,11 +60,17 @@ export async function searchOpenDatasets(
   }
 
   return payload.result.results.slice(0, rows).flatMap((dataset) => {
+    if (!dataset || typeof dataset !== "object") {
+      return [];
+    }
+
     const name = sanitizeOptionalText(dataset.name, { maxLength: 200, singleLine: true });
 
     if (!name || typeof dataset.id !== "string") {
       return [];
     }
+
+    const rawResources = Array.isArray(dataset.resources) ? dataset.resources : [];
 
     return [
       {
@@ -75,8 +81,11 @@ export async function searchOpenDatasets(
           dataset.organization?.title ?? dataset.organization?.name,
           { singleLine: true },
         ),
-        resources: (dataset.resources ?? [])
+        resources: rawResources
           .slice(0, MAX_RESOURCES_PER_DATASET)
+          .filter((resource): resource is NonNullable<typeof resource> =>
+            Boolean(resource && typeof resource === "object"),
+          )
           .map((resource) => ({
             format: sanitizeOptionalText(resource.format, { maxLength: 20, singleLine: true }),
             name: sanitizeOptionalText(resource.name, { singleLine: true }) ?? "resource",

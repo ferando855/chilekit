@@ -75,6 +75,113 @@ describe("cli", () => {
     ).toMatchObject({ words: "DOSCIENTAS UNIDADES DE FOMENTO" });
   });
 
+  it("calculates honorarios, IVA, sueldo, finiquito, plazos legales and credito UF offline", async () => {
+    expect(
+      JSON.parse(
+        await run(["honorarios", "1.000.000", "--desde", "liquido", "--anio", "2026", "--json"]),
+      ),
+    ).toMatchObject({ exactMatch: true, net: 1_000_000, ratePercent: 15.25 });
+
+    expect(JSON.parse(await run(["iva", "119.000", "--desde", "total", "--json"]))).toMatchObject({
+      iva: 19_000,
+      net: 100_000,
+      total: 119_000,
+    });
+
+    expect(
+      JSON.parse(
+        await run([
+          "sueldo",
+          "2.000.000",
+          "--desde",
+          "liquido",
+          "--afp",
+          "modelo",
+          "--uf",
+          "39500",
+          "--utm",
+          "71721",
+          "--json",
+        ]),
+      ),
+    ).toMatchObject({
+      netSalary: 2_000_000,
+      parameters: { afpName: "modelo" },
+    });
+
+    expect(
+      JSON.parse(
+        await run([
+          "finiquito",
+          "2023-03-01",
+          "2026-09-10",
+          "1.500.000",
+          "--causal",
+          "art-161-1",
+          "--uf",
+          "39500",
+          "--json",
+        ]),
+      ),
+    ).toMatchObject({
+      causal: { code: "art-161-1" },
+      yearsOfService: { cappedYears: 4 },
+    });
+
+    expect(
+      JSON.parse(await run(["plazo", "2026-09-17", "5", "--tipo", "judicial", "--json"])),
+    ).toMatchObject({
+      dueDate: "2026-09-25",
+      profile: "judicial",
+    });
+
+    expect(
+      JSON.parse(await run(["credito-uf", "3000", "4,8", "20", "--valor-uf", "39500", "--json"])),
+    ).toMatchObject({
+      months: 240,
+      principalUf: 3000,
+    });
+
+    expect(
+      JSON.parse(await run(["leyes", "codigo del trabajo", "--offline", "--json"])),
+    ).toMatchObject({
+      results: [expect.objectContaining({ idNorma: 207436 })],
+    });
+
+    expect(
+      JSON.parse(
+        await run(["ley", "codigo del trabajo", "--articulo", "161", "--offline", "--json"]),
+      ),
+    ).toMatchObject({
+      citation: expect.stringContaining("Artículo 161 del Código del Trabajo"),
+      reference: { idNorma: 207436 },
+      requested: "161",
+    });
+
+    expect(JSON.parse(await run(["comuna", "Providensia", "--json"]))).toMatchObject({
+      commune: { id: "13123", name: "Providencia" },
+      metadata: { annualVacationDays: 15, cut: "13123", regionIsoCode: "CL-RM" },
+    });
+
+    expect(
+      JSON.parse(
+        await run([
+          "finiquito",
+          "2025-01-01",
+          "2026-01-01",
+          "1.200.000",
+          "--causal",
+          "art-159-2",
+          "--comuna",
+          "Punta Arenas",
+          "--json",
+        ]),
+      ),
+    ).toMatchObject({
+      vacation: { annualBaseDays: 20 },
+    });
+  });
+
   it.each([
     [["feriado", "2026-13-45"]],
     [["feriados", "abc"]],
@@ -87,6 +194,9 @@ describe("cli", () => {
     [["reajustar", "1000", "2020-02-30"]],
     [["en-palabras", "1500,5", "clp"]],
     [["en-palabras", "10", "yen"]],
+    [["honorarios", "100000", "--desde", "otro"]],
+    [["plazo", "2026-09-10", "5", "--tipo", "invalido"]],
+    [["credito-uf", "3000", "4.8", "99"]],
   ])("rejects invalid arguments: %j", async (args) => {
     await expect(run(args)).rejects.toThrow();
   });

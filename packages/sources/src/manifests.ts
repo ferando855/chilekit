@@ -45,6 +45,15 @@ export const sourceManifests = [
       { name: "list_regions", description: "Lista regiones de Chile." },
       { name: "list_communes", description: "Lista comunas por region." },
       { name: "get_commune_info", description: "Busca comuna, provincia y region." },
+      {
+        name: "search_communes_fuzzy",
+        description: "Busca comunas tolerando typos, tildes, abreviaturas y alias (stgo, valpo).",
+      },
+      {
+        name: "get_commune_metadata",
+        description:
+          "Codigo CUT, ISO de la region, huso horario y feriado de zona extrema (Art. 67 CT).",
+      },
     ],
   },
   {
@@ -139,15 +148,32 @@ export const sourceManifests = [
   },
   {
     id: "bcn",
-    name: "Biblioteca del Congreso Nacional",
+    name: "Biblioteca del Congreso Nacional (LeyChile)",
     category: "leyes",
     official: true,
-    auth: "none",
-    formats: ["html", "json", "xml"],
+    auth: "optional",
+    formats: ["json", "xml"],
     freshness: "daily",
-    status: "manifest-only",
-    docsUrl: "https://www.bcn.cl/",
-    tools: [{ name: "search_law", description: "Busca normas y legislacion." }],
+    status: "available",
+    baseUrl: "https://datos.bcn.cl/sparql",
+    docsUrl: "https://www.bcn.cl/leychile/",
+    notes:
+      "Busqueda por titulo y numero en el endpoint SPARQL publico de datos.bcn.cl (sin credenciales). El texto de normas y articulos viene de la API v1 de LeyChile y requiere BCN_API_KEY; sin ella se entrega metadata, cita formal y URL oficial, nunca texto inventado. Incluye un catalogo offline de leyes fundamentales con idNorma verificado.",
+    tools: [
+      {
+        name: "search_laws",
+        description: "Busca normas por alias, numero (Ley 19.628) o palabras del titulo.",
+      },
+      {
+        name: "get_law",
+        description:
+          "Metadata, estructura y texto oficial de una norma por idNorma, numero o alias.",
+      },
+      {
+        name: "get_law_article",
+        description: "Texto de un articulo (161, 161 bis, 2 transitorio) con su cita formal.",
+      },
+    ],
   },
   {
     id: "ine",
